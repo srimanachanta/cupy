@@ -1001,6 +1001,49 @@ class TestExceptionPicklable(unittest.TestCase):
         assert e1.args == e2.args
         assert str(e1) == str(e2)
 
+    def test_cuda_out_of_memory(self):
+        e1 = memory._CUDAOutOfMemoryError(124)
+        e2 = pickle.loads(pickle.dumps(e1))
+        assert type(e1) is type(e2)
+        assert e1.args == e2.args
+        assert e1.status == e2.status
+
+
+@testing.parameterize(*testing.product({
+    'allocator': [memory._malloc, memory.malloc_managed, memory.malloc_async],
+}))
+class TestAllocatorOutOfMemory(unittest.TestCase):
+
+    size = 1 << 50
+
+    def setUp(self):
+        if self.allocator is memory.malloc_managed:
+            if (runtime.is_hip and
+                    cupy.cuda.driver.get_build_version() < 40300000):
+                pytest.skip('Managed memory requires ROCm 4.3+')
+        elif self.allocator is memory.malloc_async:
+            if runtime.is_hip:
+                pytest.skip('HIP does not support async mempool')
+            if runtime.deviceGetAttribute(
+                    runtime.cudaDevAttrMemoryPoolsSupported, 0) == 0:
+                pytest.skip('malloc_async is not supported on device 0')
+
+    def test_out_of_memory(self):
+        with pytest.raises(runtime.CUDARuntimeError) as raw:
+            runtime.malloc(self.size)
+        with pytest.raises(memory.OutOfMemoryError) as e:
+            self.allocator(self.size)
+        # Existing handlers for the CUDA error must still catch it.
+        assert isinstance(e.value, runtime.CUDARuntimeError)
+        assert e.value.status == raw.value.status
+
+
+class TestSystemMemory(unittest.TestCase):
+
+    def test_out_of_memory(self):
+        with pytest.raises(memory.OutOfMemoryError):
+            memory.SystemMemory(1 << 62)
+
 
 @pytest.mark.skipif(cupy.cuda.runtime.is_hip,
                     reason='HIP does not support async allocator')

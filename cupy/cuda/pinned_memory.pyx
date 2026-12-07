@@ -10,6 +10,7 @@ from cupy_backends.cuda.api import runtime
 from cupy._core cimport internal
 from cupy_backends.cuda.api cimport runtime
 from cupy import _util
+from cupy.cuda.memory import _CUDAOutOfMemoryError
 
 
 class PinnedMemory(object):
@@ -27,7 +28,12 @@ class PinnedMemory(object):
         self.size = size
         self.ptr = 0
         if size > 0:
-            self.ptr = runtime.hostAlloc(size, flags)
+            try:
+                self.ptr = runtime.hostAlloc(size, flags)
+            except runtime.CUDARuntimeError as e:
+                if e.status == runtime.errorMemoryAllocation:
+                    raise _CUDAOutOfMemoryError(size) from e
+                raise
 
     def __del__(self, is_shutting_down=_util.is_shutting_down):
         if is_shutting_down():

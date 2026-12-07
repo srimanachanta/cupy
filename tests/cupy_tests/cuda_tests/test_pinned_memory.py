@@ -4,7 +4,9 @@ import unittest
 
 import pytest
 
+from cupy.cuda import memory
 from cupy.cuda import pinned_memory
+from cupy.cuda import runtime
 
 
 class MockMemory(pinned_memory.PinnedMemory):
@@ -63,6 +65,14 @@ class TestMemoryPointer(unittest.TestCase):
         memptr -= 4
         assert isinstance(memptr, pinned_memory.PinnedMemoryPointer)
         assert pval == int(memptr)
+
+
+class TestPinnedMemory(unittest.TestCase):
+
+    def test_out_of_memory(self):
+        with pytest.raises(memory.OutOfMemoryError) as e:
+            pinned_memory.PinnedMemory(1 << 50)
+        assert isinstance(e.value, runtime.CUDARuntimeError)
 
 
 # -----------------------------------------------------------------------------

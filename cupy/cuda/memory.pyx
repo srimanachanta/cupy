@@ -75,10 +75,30 @@ class OutOfMemoryError(MemoryError):
                 'Out of memory allocating {:,} bytes '
                 '(allocated so far: {:,} bytes, '
                 'limit set to: {:,} bytes).'.format(size, total, limit))
-        super(OutOfMemoryError, self).__init__(msg)
+        # Not super(): in _CUDAOutOfMemoryError it would resolve to
+        # CUDARuntimeError.__init__, which takes a status.
+        MemoryError.__init__(self, msg)
 
     def __reduce__(self):
         return (type(self), (self._size, self._total, self._limit))
+
+
+class _CUDAOutOfMemoryError(OutOfMemoryError, CUDARuntimeError):
+    """Out-of-memory error raised when a CUDA allocation call fails.
+
+    It is also a CUDARuntimeError so that handlers that catch the CUDA error
+    and check ``status`` keep working.
+
+    Args:
+        size (int): Size of memory about to be allocated.
+    """
+
+    def __init__(self, size):
+        self.status = runtime.errorMemoryAllocation
+        super().__init__(size, -1)
+
+    def __reduce__(self):
+        return (type(self), (self._size,))
 
 
 @cython.no_gc
@@ -116,7 +136,12 @@ cdef class Memory(BaseMemory):
         self.device_id = device.get_device_id()
         self.ptr = 0
         if size > 0:
-            self.ptr = runtime.malloc(size)
+            try:
+                self.ptr = runtime.malloc(size)
+            except CUDARuntimeError as e:
+                if e.status == runtime.errorMemoryAllocation:
+                    raise _CUDAOutOfMemoryError(size) from e
+                raise
 
     def __dealloc__(self):
         # Note: Cannot raise in the destructor! (cython/cython#1613)
@@ -164,7 +189,12 @@ cdef class MemoryAsync(BaseMemory):
         self.stream_ref = weakref.ref(stream)
         check_async_alloc_supported(self.device_id)
         if size > 0:
-            self.ptr = runtime.mallocAsync(size, stream.ptr)
+            try:
+                self.ptr = runtime.mallocAsync(size, stream.ptr)
+            except CUDARuntimeError as e:
+                if e.status == runtime.errorMemoryAllocation:
+                    raise _CUDAOutOfMemoryError(size) from e
+                raise
 
     def __dealloc__(self):
         # Free on the stream on which this memory was allocated.
@@ -241,7 +271,12 @@ cdef class ManagedMemory(BaseMemory):
         self.device_id = device.get_device_id()
         self.ptr = 0
         if size > 0:
-            self.ptr = runtime.mallocManaged(size)
+            try:
+                self.ptr = runtime.mallocManaged(size)
+            except CUDARuntimeError as e:
+                if e.status == runtime.errorMemoryAllocation:
+                    raise _CUDAOutOfMemoryError(size) from e
+                raise
 
     def prefetch(self, stream, *, int device_id=runtime.cudaInvalidDeviceId):
         """(experimental) Prefetch memory.
@@ -297,6 +332,8 @@ cdef class SystemMemory(BaseMemory):
         self.ptr = 0
         if size > 0:
             self.ptr = <intptr_t>c_malloc(size)
+            if self.ptr == 0:
+                raise OutOfMemoryError(size, -1)
         self._owner = None
 
     @staticmethod
